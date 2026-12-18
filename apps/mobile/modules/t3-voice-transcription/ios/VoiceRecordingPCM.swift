@@ -55,7 +55,6 @@ enum VoiceRecordingPCM {
         try check(ExtAudioFileRead(file, &frames, &buffers))
         if frames == 0 { break }
         frameCount += Int(frames)
-        guard frameCount <= sampleRate * 301 else { throw CocoaError(.fileReadTooLarge) }
         try consume(UnsafeBufferPointer(start: samples.baseAddress, count: Int(frames)))
       }
     }

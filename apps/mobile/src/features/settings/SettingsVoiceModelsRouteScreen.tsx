@@ -1,4 +1,4 @@
-import { T, useGT, Var } from "gt-react-native";
+import { T, useGT, useLocale, Var } from "gt-react-native";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { LegendList } from "@legendapp/list/react-native";
 import { useAtomValue } from "@effect/atom-react";
@@ -17,14 +17,18 @@ import { useEnvironments } from "../../state/environments";
 import { voiceSpeechBenchmarksAtom } from "../voice-input/voiceDestination";
 import { PullRequestSearchSheet } from "../pull-requests/PullRequestSearchSheet";
 import { useDeviceVoiceModels } from "./DeviceVoiceEngineSection";
-import { useVoiceModels, VoiceModelRow, type VoiceModelList } from "./VoiceModelSection";
+import {
+  deviceSpeechLanguage,
+  languageLabel,
+  useVoiceModels,
+  VoiceModelRow,
+  type VoiceModelList,
+} from "./VoiceModelSection";
 
-type VoiceModelsSource =
-  | { readonly source: "device" }
-  | { readonly source: "environment"; readonly environmentId: EnvironmentId };
-
-export function SettingsVoiceModelsRouteScreen({ route }: StaticScreenProps<VoiceModelsSource>) {
-  return route.params.source === "device" ? (
+export function SettingsVoiceModelsRouteScreen({
+  route,
+}: StaticScreenProps<{ readonly environmentId: EnvironmentId } | { readonly device: true }>) {
+  return "device" in route.params ? (
     <DeviceVoiceModelsSheet />
   ) : (
     <EnvironmentVoiceModelsSheet environmentId={route.params.environmentId} />
@@ -64,7 +68,8 @@ function VoiceModelsSheet({
   readonly label?: string;
 }) {
   const gt = useGT();
-  const language = new Intl.DateTimeFormat().resolvedOptions().locale.split("-")[0]!.toLowerCase();
+  const locale = useLocale();
+  const language = deviceSpeechLanguage();
   const [query, setQuery] = useState("");
   const openSwipeable = useRef<SwipeableMethods>(null);
   const closeSwipeable = () => {
@@ -72,8 +77,14 @@ function VoiceModelsSheet({
     openSwipeable.current = null;
   };
   const needle = query.trim().toLowerCase();
+  // Catalog order, not state order: re-sorting when a download finishes would move rows under a tap.
   const models = voice.models.filter((model) =>
-    `${model.name} ${model.description} ${model.languages.join(" ")}`
+    [
+      model.name,
+      model.description,
+      ...model.languages.flatMap((code) => [code, languageLabel(code, locale)]),
+    ]
+      .join(" ")
       .toLowerCase()
       .includes(needle),
   );
@@ -145,6 +156,14 @@ function VoiceModelsSheet({
           ListEmptyComponent={
             voice.loading ? (
               <AppActivityIndicator className="my-8" />
+            ) : voice.failed && voice.models.length === 0 && label !== undefined ? (
+              <EmptyState
+                title={gt`Couldn’t load transcription models`}
+                detail={gt`${{ environment: label }} didn’t return its model list.`}
+                actionLabel={gt`Try again`}
+                onAction={voice.retry}
+                variant="plain"
+              />
             ) : (
               <EmptyState
                 title={needle ? gt`No models match` : gt`No transcription models`}

@@ -1,5 +1,5 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { T, useGT, useLocale, Var } from "gt-react-native";
+import { useMessages, T, useGT, useLocale, Var } from "gt-react-native";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import {
@@ -12,8 +12,9 @@ import {
   AuthSettingsWriteScope,
   type EnvironmentId,
   type EnvironmentSpeechModel,
+  type SpeechBenchmarkTier,
 } from "@t3tools/contracts";
-import { speechModelDownloadPercent } from "@t3tools/shared/speech";
+import { chooseSetupSpeechModel, speechModelDownloadPercent } from "@t3tools/shared/speech";
 import { AsyncResult } from "effect/reactivity";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Platform, Pressable, Text as NativeText, View } from "react-native";
@@ -21,7 +22,6 @@ import ReanimatedSwipeable, {
   type SwipeableMethods,
 } from "react-native-gesture-handler/ReanimatedSwipeable";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
-import { m } from "../../i18n/messages";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -29,12 +29,14 @@ import * as Dialog from "../../components/ui/Dialog";
 import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
 import { ListRow } from "../../components/ui/ListRow";
+import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { Progress } from "../../components/ui/Progress";
 import { formatBytes } from "@t3tools/shared/formatBytes";
 import { useEnvironmentScope } from "../../state/session";
 import {
   runSpeech,
   voiceConnectionAtom,
+  voiceSpeechBenchmarksAtom,
   voiceSpeechModelsAtom,
   voiceSpeechStatusAtom,
 } from "../voice-input/voiceDestination";
@@ -62,6 +64,8 @@ export type VoiceModelList = {
   readonly requested?: string | null;
   readonly busy: boolean;
   readonly downloading: boolean;
+  readonly failed?: boolean;
+  retry?(): void;
   download(model: VoiceModel): void;
   select(model: VoiceModel): void;
   cancel(model: VoiceModel): void;
@@ -72,6 +76,7 @@ export const isDownloading = (model: VoiceModel) =>
   model.state === "downloading" || model.state === "verifying" || model.state === "cancelling";
 
 export function useVoiceModels(environmentId: EnvironmentId, label: string) {
+  const m = useMessages();
   const gt = useGT();
   const connection = useAtomValue(voiceConnectionAtom(environmentId));
   const statusAtom = voiceSpeechStatusAtom(environmentId);
@@ -115,7 +120,11 @@ export function useVoiceModels(environmentId: EnvironmentId, label: string) {
     connection,
     status,
     models,
-    loading: modelsResult._tag === "Initial",
+    loading:
+      modelsResult._tag === "Initial" ||
+      (AsyncResult.isFailure(modelsResult) && modelsResult.waiting),
+    failed: AsyncResult.isFailure(modelsResult) && !modelsResult.waiting,
+    retry: refreshModels,
     canManage,
     requested,
     busy,
@@ -156,8 +165,10 @@ export function useVoiceModels(environmentId: EnvironmentId, label: string) {
   };
 }
 
+export type VoiceModels = ReturnType<typeof useVoiceModels>;
+
 const languageNames = new Map<string, Intl.DisplayNames>();
-function languageLabel(code: string, locale: string) {
+export function languageLabel(code: string, locale: string) {
   if (typeof Intl.DisplayNames !== "function") return code.toUpperCase();
   let names = languageNames.get(locale);
   if (!names)
@@ -272,8 +283,8 @@ export function VoiceModelRow(props: {
   readonly separated: boolean;
   /** The language whose benchmark score to show, when the model has one. */
   readonly language: string;
-  readonly onSwipeableOpen: (methods: SwipeableMethods) => void;
-  readonly onSwipeableClose: (methods: SwipeableMethods) => void;
+  readonly onSwipeableOpen?: (methods: SwipeableMethods) => void;
+  readonly onSwipeableClose?: (methods: SwipeableMethods) => void;
 }) {
   const gt = useGT();
   const swipeable = useRef<SwipeableMethods>(null);
@@ -334,10 +345,10 @@ export function VoiceModelRow(props: {
         failOffsetY={FAIL_OFFSET_Y}
         overshootRight={false}
         onSwipeableWillOpen={() => {
-          if (swipeable.current) props.onSwipeableOpen(swipeable.current);
+          if (swipeable.current) props.onSwipeableOpen?.(swipeable.current);
         }}
         onSwipeableClose={() => {
-          if (swipeable.current) props.onSwipeableClose(swipeable.current);
+          if (swipeable.current) props.onSwipeableClose?.(swipeable.current);
         }}
         renderRightActions={() => (
           <Pressable
@@ -414,10 +425,7 @@ export function LocalModelChoice(props: {
   const voice = useVoiceModels(props.environmentId, props.label);
   const { status } = voice;
   const open = () =>
-    navigation.navigate("SettingsVoiceModels", {
-      source: "environment",
-      environmentId: props.environmentId,
-    });
+    navigation.navigate("SettingsVoiceModels", { environmentId: props.environmentId });
   if (!voice.connection || !status || !status.supported)
     return (
       <ListChoiceRow
@@ -457,6 +465,127 @@ export function LocalModelChoice(props: {
         // Switching to an installed model needs no further step.
         if (props.selected || !active) open();
       }}
+    />
+  );
+}
+
+/** The device's language, which the recommended model must transcribe. */
+export const deviceSpeechLanguage = () =>
+  new Intl.DateTimeFormat().resolvedOptions().locale.split("-")[0]!.toLowerCase();
+
+/** A row that only reports, styled like the pressable rows around it. */
+export function VoiceStatusRow(props: Parameters<typeof ListRowLayout>[0]) {
+  return (
+    <View accessible className="bg-grouped-card">
+      <ListRowLayout {...props} />
+    </View>
+  );
+}
+
+/** What the environment's local model will do now, with the one step it needs next. */
+export function EnvironmentVoiceStatus(props: {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+}) {
+  const gt = useGT();
+  const navigation = useNavigation();
+  const voice = useVoiceModels(props.environmentId, props.label);
+  const { status } = voice;
+  const language = deviceSpeechLanguage();
+  const openModels = () =>
+    navigation.navigate("SettingsVoiceModels", { environmentId: props.environmentId });
+  if (!voice.connection || !status || !status.supported)
+    return (
+      <VoiceStatusRow
+        label={gt`Local model`}
+        description={
+          !voice.connection
+            ? gt`Not available on this environment`
+            : status?.supported === false
+              ? status.reason
+              : gt`Checking…`
+        }
+      />
+    );
+  const pending = voice.models.find(
+    (model) => isDownloading(model) || voice.requested === model.id,
+  );
+  if (pending)
+    return <VoiceModelRow model={pending} voice={voice} separated={false} language={language} />;
+  // The polled list sees a model chosen elsewhere before the status is asked again.
+  const active =
+    voice.models.find((model) => model.active && model.state === "installed")?.name ??
+    (status.state !== "missing-model" ? status.model : undefined);
+  if (active !== undefined)
+    return (
+      <ListRow
+        label={active}
+        description={gt`Ready on ${{ environment: props.label }}`}
+        onPress={openModels}
+      />
+    );
+  if (!voice.canManage)
+    return (
+      <VoiceStatusRow
+        label={gt`Local model`}
+        description={gt`No model installed · Add one using ${{ product: "T3 Code" }} on ${{ environment: props.label }}`}
+      />
+    );
+  return (
+    <RecommendedModelRow
+      environmentId={props.environmentId}
+      voice={voice}
+      selectedModelId={status.modelId}
+      benchmarkTier={status.benchmarkTier}
+      language={language}
+      onChoose={openModels}
+    />
+  );
+}
+
+/** Offers the model the device language needs, so setup takes one tap. */
+function RecommendedModelRow(props: {
+  readonly environmentId: EnvironmentId;
+  readonly voice: VoiceModels;
+  readonly selectedModelId: string;
+  readonly benchmarkTier: SpeechBenchmarkTier;
+  readonly language: string;
+  readonly onChoose: () => void;
+}) {
+  const gt = useGT();
+  const locale = useLocale();
+  const catalog = AsyncResult.getOrElse(
+    useAtomValue(voiceSpeechBenchmarksAtom(props.environmentId)),
+    () => null,
+  );
+  const choice = catalog
+    ? chooseSetupSpeechModel(catalog.models, {
+        selectedModelId: props.selectedModelId,
+        intent: "auto",
+        preferred: [props.language],
+        benchmarkTier: props.benchmarkTier,
+      })
+    : undefined;
+  if (!choice)
+    return (
+      <ListRow
+        label={gt`Local model`}
+        description={gt`No model installed · Choose one to download`}
+        onPress={props.onChoose}
+      />
+    );
+  const size = formatBytes(choice.model.size);
+  return (
+    <ListActionRow
+      icon="tray.and.arrow.down"
+      label={gt`Download ${{ model: choice.model.name }}`}
+      description={
+        choice.language
+          ? gt`Recommended for ${{ language: languageLabel(choice.language, locale) }} · ${{ size }}`
+          : size
+      }
+      disabled={props.voice.busy || props.voice.downloading}
+      onPress={() => props.voice.download(choice.model)}
     />
   );
 }

@@ -1,3 +1,4 @@
+import { translatableMessage } from "@t3tools/client-runtime/errors";
 import {
   VoiceTranscriptionError,
   throwIfVoiceTranscriptionAborted,
@@ -10,7 +11,6 @@ import { Atom } from "effect/reactivity";
 import { requireOptionalNativeModule, type EventSubscription } from "expo";
 import { msg } from "gt-react-native";
 import { Platform } from "react-native";
-import { m } from "../i18n/messages";
 import { subscribeAppActive } from "../lib/appState";
 import { uuidv4 } from "../lib/uuid";
 
@@ -113,7 +113,7 @@ export const deviceSpeechTranscriber = (model: Model): VoiceTranscriber => ({
     if (!native || Option.isNone(snapshot) || snapshot.value.states[model.id]?.kind !== "ready") {
       throw new VoiceTranscriptionError({
         code: "unavailable",
-        message: m(
+        ...translatableMessage(
           msg`Download ${{ model: model.name }} in Settings → Voice to use it for dictation.`,
         ),
       });
@@ -140,7 +140,7 @@ export const deviceSpeechTranscriber = (model: Model): VoiceTranscriber => ({
           throwIfVoiceTranscriptionAborted(signal);
           throw new VoiceTranscriptionError({
             code: "transcription-failed",
-            message: m(msg("Voice transcription failed.")),
+            ...translatableMessage(msg("Voice transcription failed.")),
             cause: error,
           });
         } finally {

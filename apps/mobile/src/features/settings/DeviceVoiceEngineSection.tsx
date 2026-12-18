@@ -125,7 +125,7 @@ export function DeviceVoiceEngineSection() {
           label={active?.name ?? gt`Local model`}
           description={detail}
           selected={activeId !== undefined && activeId !== null}
-          onPress={() => navigation.navigate("SettingsVoiceModels", { source: "device" })}
+          onPress={() => navigation.navigate("SettingsVoiceModels", { device: true })}
         />
       ) : null}
     </SettingsSection>
